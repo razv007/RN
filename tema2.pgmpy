@@ -154,3 +154,7 @@ preds_test = np.argmax(probs_test, axis=1).astype(int)
 
 print("Se salveaza submission.csv ...")
 predictions_csv = {"ID": list(range(len(preds_test))), "target": preds_test.tolist()}
+df = pd.DataFrame(predictions_csv)
+df.to_csv("submission.csv", index=False)
+print("Fisier salvat submission.csv (primele linii):")
+print(df.head())
