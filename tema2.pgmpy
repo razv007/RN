@@ -1,0 +1,156 @@
+import pickle
+import numpy as np
+import pandas as pd
+import os
+from time import time
+
+fisier_train = "/kaggle/input/fii-nn-2025-homework-2/extended_mnist_train.pkl"
+fisier_test  = "/kaggle/input/fii-nn-2025-homework-2/extended_mnist_test.pkl"
+
+seed = 1
+np.random.seed(seed)
+nr_epoci = 1000
+dimensiune_batch = 256
+rata_invatarii = 0.1
+reg_l2 = 1e-7
+afiseaza_la = 1
+frac_val = 0.1
+
+def incarca_pickle(path_train, path_test):
+    with open(path_train, "rb") as f:
+        train = pickle.load(f)
+    with open(path_test, "rb") as f:
+        test = pickle.load(f)
+    return train, test
+
+def vectorizeaza_dataset(dataset):
+    X_list, Y_list = [], []
+    for item in dataset:
+        img, lbl=item[0], item[1]
+        arr = np.asarray(img).ravel().astype(np.float32)
+        X_list.append(arr)
+        if lbl is not None:
+            Y_list.append(int(lbl))
+
+    X = np.vstack(X_list)
+    Y = np.array(Y_list, dtype=np.int64)
+    return X, Y
+
+def softmax(logits):
+    z = logits - np.max(logits, axis=1, keepdims=True)
+    exp_z = np.exp(z)
+    return exp_z / np.sum(exp_z, axis=1, keepdims=True)
+
+def one_hot(Y, C):
+    m = Y.shape[0]
+    onehot = np.zeros((m, C), dtype=np.float32)
+    onehot[np.arange(m), Y] = 1.0
+    return onehot
+
+def pierdere_cross_entropy(probs, Y_onehot, W=None, reg=0.0, eps=1e-12):
+    m = probs.shape[0]
+    loss = -np.sum(Y_onehot * np.log(probs + eps)) / m
+    loss += 0.5 * reg * np.sum(W * W)
+    return loss
+    
+print("Se incarca datele...")
+train_raw, test_raw = incarca_pickle(fisier_train, fisier_test)
+
+print("Aplatizare si convertire in NumPy arrays...")
+X_ant, Y_ant = vectorizeaza_dataset(train_raw)
+X_test, _ = vectorizeaza_dataset(test_raw)
+
+X_ant/=255.0
+X_test/=255.0
+
+m,D=X_ant.shape
+C=int(np.max(Y_ant)+1)
+print(f"Forma train: {X_ant.shape}, Forma test: {X_test.shape}, Clase: {C}")
+
+rng = np.random.RandomState(seed)
+
+val_size = int(np.floor(frac_val * m))
+if val_size > 0:
+    perm_all = rng.permutation(m)
+    idx_val = perm_all[:val_size]
+    idx_train = perm_all[val_size:]
+    X_validare = X_ant[idx_val]
+    Y_validare = Y_ant[idx_val]
+    X_ant2 = X_ant[idx_train]
+    Y_ant2 = Y_ant[idx_train]
+    m_ant2 = X_ant2.shape[0]
+    print(f"Se folosesc {m_ant2} exemple pentru ant si {val_size} pentru validare.")
+
+W = 0.01 * rng.randn(D, C).astype(np.float32)
+b = np.zeros(C, dtype=np.float32)
+
+best_val_acc = -1.0
+best_W = None
+best_b = None
+best_epoca = -1
+
+print("Incepem antrenamentul...")
+start_time = time()
+for epoca in range(1, nr_epoci + 1):
+    perm = rng.permutation(m_ant2)
+    pierdere_epoca = 0.0
+
+    for i in range(0, m_ant2, dimensiune_batch):
+        idx_batch = perm[i:i + dimensiune_batch]
+        Xb = X_ant2[idx_batch]
+        Yb = Y_ant2[idx_batch]
+        bs = Xb.shape[0]
+
+        logits = Xb.dot(W) + b
+        probs = softmax(logits)
+        Yb_onehot = one_hot(Yb, C)
+
+        pierdere_batch = pierdere_cross_entropy(probs, Yb_onehot, W=W, reg=reg_l2)
+        pierdere_epoca += pierdere_batch*bs
+        
+        dlogits = (probs-Yb_onehot)/bs
+        dW = Xb.T.dot(dlogits)
+        db = np.sum(dlogits, axis=0)
+        dW += reg_l2*W
+
+        W-=rata_invatarii*dW
+        b-=rata_invatarii*db
+        
+    pierdere_epoca /= m_ant2
+    
+    logits_tr = X_ant2.dot(W)+b
+    preds_tr = np.argmax(softmax(logits_tr), axis=1)
+    acuratete_ant2 = np.mean(preds_tr == Y_ant2)
+
+    logits_val = X_validare.dot(W) + b
+    preds_val = np.argmax(softmax(logits_val), axis=1)
+    acuratete_val = np.mean(preds_val == Y_validare)
+
+    if epoca % afiseaza_la == 0:
+        elapsed = time() - start_time
+        print(f"[{elapsed:6.1f}s] Epoca {epoca:03d}/{nr_epoci}  pierdere={pierdere_epoca:.6f}  acc_train={acuratete_ant2*100:.2f}%  acc_val={acuratete_val*100:.2f}%")
+
+    if acuratete_val > best_val_acc + 1e-12:
+        best_val_acc = acuratete_val
+        best_W = W.copy()
+        best_b = b.copy()
+        best_epoca = epoca
+
+print("antrenamentul s-a incheiat.")
+if best_epoca >= 0:
+    print(f"Epoca cea mai buna: {best_epoca}, Acuratete validare = {best_val_acc*100:.4f}%")
+
+if best_W is not None:
+    W_final = best_W
+    b_final = best_b
+else:
+    W_final = W
+    b_final = b
+
+print("Se prezice pe setul de test...")
+logits_test = X_test.dot(W_final) + b_final
+probs_test = softmax(logits_test)
+preds_test = np.argmax(probs_test, axis=1).astype(int)
+
+print("Se salveaza submission.csv ...")
+predictions_csv = {"ID": list(range(len(preds_test))), "target": preds_test.tolist()}
